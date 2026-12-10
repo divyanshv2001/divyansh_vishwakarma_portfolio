@@ -37,7 +37,7 @@ a{color:inherit}
 .rail button:focus-visible{outline:2px solid var(--lime);outline-offset:3px}
 .hud-bl{bottom:var(--pad);left:var(--pad);opacity:.85}
 .hud-br{bottom:var(--pad);right:var(--pad);width:min(220px,38vw)}
-.bar{height:1px;background:rgba(243,234,216,.25);margin-top:8px}.bar i{display:block;height:1px;background:var(--gold);width:0}
+.bar{height:1px;background:rgba(243,234,216,.25);margin-top:8px}.bar i{display:block;height:1px;background:var(--gold);transform:scaleX(0);transform-origin:left}
 
 /* chapters */
 main{position:relative;z-index:10}
@@ -395,6 +395,8 @@ void main(){
   float cr = cos(uRoll), sr = sin(uRoll); vec3 R = r*cr + u*sr, U = u*cr - r*sr;
   vec3 rd = normalize(f*uFov + uv.x*R + uv.y*U), p = uCam;
   mat3 T = rotX(uTilt);
+  vec3 diskNormal = vec3(T[0].y, T[1].y, T[2].y);
+  float diskHeight = dot(diskNormal, p);
   vec3 col = vec3(0.); float a = 0.; float glow = 0.;
   for (int i = 0; i < STEPS; i++) {
     float r2 = dot(p,p), rr = sqrt(r2);
@@ -403,9 +405,10 @@ void main(){
     float dt = min(.075*rr + .025, 1.3);
     vec3 np = p + rd*dt;
     rd = normalize(rd - p*(1.55*dt/(r2*rr)));
-    vec3 A = T*p, B = T*np;
-    if (A.y*B.y < 0.) {
-      vec3 H = mix(A, B, A.y/(A.y - B.y)); float hr = length(H.xz);
+    float nextHeight = dot(diskNormal, np);
+    if (diskHeight*nextHeight < 0.) {
+      vec3 H = T*mix(p, np, diskHeight/(diskHeight - nextHeight));
+      float hr = length(H.xz);
       if (hr > 2.0 && hr < 10.5) {
         float ang = atan(H.z, H.x);
         float sw = ang + uTime*1.1/(hr*.5);
@@ -420,7 +423,7 @@ void main(){
         col += dc*k*1.4; a += k*.85;
       }
     }
-    p = np; if (rr > 70.) break;
+    p = np; diskHeight = nextHeight; if (rr > 70.) break;
   }
   a = min(a, 1.);
   col += stars(rd)*(1. - a);
@@ -701,6 +704,7 @@ const mouse = new THREE.Vector2(), look = new THREE.Vector2();
 addEventListener('pointermove', e => { mouse.set(e.clientX/innerWidth*2 - 1, -(e.clientY/innerHeight*2 - 1)); }, { passive: true });
 
 /* ════════ composite ════════ */
+const BLEND_START = .4, BLEND_END = .6;
 const COMP = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false,
   uniforms: { tA: { value: null }, tB: { value: null }, uMix: { value: 0 }, uFlash: { value: 0 }, uFlashCol: { value: new THREE.Color(1, .85, .55) }, uRGB: { value: 0 }, uSlice: { value: 0 }, uLinA: { value: 0 }, uLinB: { value: 0 }, uTime: { value: 0 }, uRes: { value: new THREE.Vector2(1,1) } },
   vertexShader: VS,
@@ -710,18 +714,30 @@ const COMP = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false,
     vec3 Z(sampler2D t, vec2 uv, float k, float lin){ vec3 s = vec3(0.); for (int i = 0; i < 6; i++) { float f = 1. - k*float(i)/6.; s += S(t, .5 + (uv - .5)*f, lin); } return s/6.; }
     void main(){
       vec2 uv = vUv; float fr = floor(uTime*12.);
-      float band = floor(uv.y*30. + h(vec2(fr, 1.))*30.);
-      if (h(vec2(band, fr)) < uSlice*.45) uv.x += (h(vec2(band, fr + 3.)) - .5)*.12*uSlice;
+      if (uSlice > 0.) {
+        float band = floor(uv.y*30. + h(vec2(fr, 1.))*30.);
+        if (h(vec2(band, fr)) < uSlice*.45) uv.x += (h(vec2(band, fr + 3.)) - .5)*.12*uSlice;
+      }
       vec3 c;
       if (uMix < .001) {
-        vec2 d = (uv - .5)*uRGB;
-        c = vec3(S(tA, uv + d, uLinA).r, S(tA, uv, uLinA).g, S(tA, uv - d, uLinA).b);
+        c = S(tA, uv, uLinA);
+        if (uRGB > 0.) {
+          vec2 d = (uv - .5)*uRGB;
+          c.r = S(tA, uv + d, uLinA).r;
+          c.b = S(tA, uv - d, uLinA).b;
+        }
       } else {
         float m = uMix;
-        vec2 uA = .5 + (uv - .5)/(1. + m*m*2.6);
-        vec2 uB = .5 + (uv - .5)/(1. + (1. - m)*(1. - m)*1.6);
-        vec3 A = Z(tA, uA, m*.3, uLinA), B = Z(tB, uB, (1. - m)*.3, uLinB);
-        c = mix(A, B, smoothstep(.4, .6, m));
+        c = vec3(0.);
+        if (m < ${BLEND_END}) {
+          vec2 uA = .5 + (uv - .5)/(1. + m*m*2.6);
+          c = Z(tA, uA, m*.3, uLinA);
+        }
+        if (m > ${BLEND_START}) {
+          vec2 uB = .5 + (uv - .5)/(1. + (1. - m)*(1. - m)*1.6);
+          vec3 b = Z(tB, uB, (1. - m)*.3, uLinB);
+          c = mix(c, b, smoothstep(${BLEND_START}, ${BLEND_END}, m));
+        }
       }
       c = mix(c, uFlashCol, clamp(uFlash, 0., 1.));
       c += (h(uv*uRes + fr) - .5)*.04;
@@ -730,7 +746,6 @@ const COMP = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false,
 const compScene = new THREE.Scene(); compScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), COMP));
 
 /* ════════ director ════════ */
-const mkRT = (scale, lin) => new THREE.WebGLRenderTarget(2, 2, { type: lin ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: true });
 const WORLDS = [
   { fs: BH, scale: MOBILE ? .5 : .55, prep: (p, t) => bhCam(p, false, t) },
   { fs: SMOKE, scale: MOBILE ? .6 : .7 },
@@ -747,25 +762,37 @@ const WORLDS = [
     U.uCell.value = (MOBILE ? 8 : 10)*PR; U.uScale.value = MOBILE ? .52 : 1.02; U.uOffX.value = MOBILE ? 0 : .34; U.uOffY.value = MOBILE ? .62 : 0; } },
   { fs: BH, scale: MOBILE ? .5 : .55, prep: (p, t) => bhCam(p, true, t) },
 ];
-WORLDS.forEach(w => { w.linear = !!(w.w3 && w.w3.linear); w.rt = mkRT(w.scale, w.linear); });
+WORLDS.forEach(w => {
+  w.linear = !!w.w3?.linear;
+  w.rt = new THREE.WebGLRenderTarget(2, 2, {
+    type: w.linear ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    depthBuffer: !!w.w3,
+  });
+});
 // transition styles out of each chapter: [flash colour, flash peak, glitch]
 const TRANS = [[[1,.8,.45], .9, 0], [[1,.3,.2], .35, 1], [[1,.2,.55], .55, .6], [[.8,1,.3], .4, .3], [[1,.85,.55], .7, 0], [[0,0,0], 1, 0], [[1,.2,.25], .4, 1]];
 
 let W = 1, H = 1;
 function resize() {
   W = innerWidth; H = innerHeight;
+  measure();
   if (!renderer) return;
-  renderer.setPixelRatio(PR); renderer.setSize(W, H, false);
+  renderer.setDrawingBufferSize(W, H, PR);
   WORLDS.forEach(w => { w.rt.setSize(Math.max(2, Math.round(W*PR*w.scale)), Math.max(2, Math.round(H*PR*w.scale))); });
   COMP.uniforms.uRes.value.set(W*PR, H*PR);
   [W2, W4].forEach(x => { x.cam.aspect = W/H; x.cam.updateProjectionMatrix(); });
-  measure();
 }
-let tops = [], hts = [];
-function measure() { tops = chapters.map(c => c.offsetTop); hts = chapters.map(c => c.offsetHeight); }
+let tops = [], hts = [], maxScroll = 1;
+function measure() {
+  tops = chapters.map(c => c.offsetTop);
+  hts = chapters.map(c => c.offsetHeight);
+  maxScroll = Math.max(1, document.documentElement.scrollHeight - H);
+}
 const prog = (k, y) => Math.min(1, Math.max(0, (y - tops[k])/Math.max(1, hts[k] - H)));
-function renderWorld(k, p, t, dt) {
+function renderWorld(k, p, t, dt, visible = true) {
   const w = WORLDS[k]; if (w.prep) w.prep(p, t, dt);
+  // Keep scene state current even when its contribution to the transition is zero.
+  if (!visible) return w;
   renderer.setRenderTarget(w.rt);
   if (w.fs) { const U = w.fs.m.uniforms; U.uRes.value.set(w.rt.width, w.rt.height); U.uTime.value = t; U.uP.value = p; renderer.render(w.fs.sc, ortho); }
   else { w.w3.update(p, t); renderer.render(w.w3.sc, w.w3.cam); }
@@ -775,33 +802,46 @@ function renderWorld(k, p, t, dt) {
 const hudDev = document.getElementById('hud-dev'), hudCh = document.getElementById('hud-ch'), hudCam = document.getElementById('hud-cam'), hudPct = document.getElementById('hud-pct'), hudBar = document.getElementById('hud-bar');
 const railBtns = [...rail.children];
 let ys = scrollY, yPrev = scrollY, lastK = -1, frame = 0;
+let lastProgress = -1, lastPercent = -1;
 function tick(time, deltaTime) {
   const t = time, dt = Math.min(.1, (deltaTime || 16)/1000);
-  ys += (scrollY - ys)*(REDUCED ? 1 : 1 - Math.exp(-dt*9));
+  const targetY = scrollY;
+  ys = REDUCED || Math.abs(targetY - ys) < .01 ? targetY : ys + (targetY - ys)*(1 - Math.exp(-dt*15));
   const vel = Math.abs(ys - yPrev)/dt/H; yPrev = ys;
   // which chapter / transition
   let k = 0; for (let i = 0; i < N; i++) if (ys >= tops[i] - H*.5) k = i;
   let mix = 0, nb = k;
   // transition window centred on each boundary (±0.45 vh)
   for (let i = 1; i < N; i++) { const b = tops[i]; if (ys > b - H*.45 && ys < b + H*.45) { k = i - 1; nb = i; mix = (ys - (b - H*.45))/(H*.9); break; } }
+  const cur = mix > .5 ? nb : k;
   if (renderer) {
-    const A = renderWorld(k, prog(k, ys), t, dt);
-    const U = COMP.uniforms; U.tA.value = A.rt.texture; U.uLinA.value = A.linear ? 1 : 0; U.uTime.value = t;
+    const U = COMP.uniforms;
+    U.uTime.value = t;
     if (mix > 0 && !REDUCED) {
-      const B = renderWorld(nb, prog(nb, ys), t, dt);
-      U.tB.value = B.rt.texture; U.uLinB.value = B.linear ? 1 : 0; U.uMix.value = easeIO(mix);
+      const blend = easeIO(mix);
+      const A = renderWorld(k, prog(k, ys), t, dt, blend < BLEND_END);
+      const B = renderWorld(nb, prog(nb, ys), t, dt, blend > BLEND_START);
+      U.tA.value = A.rt.texture; U.uLinA.value = A.linear ? 1 : 0;
+      U.tB.value = B.rt.texture; U.uLinB.value = B.linear ? 1 : 0; U.uMix.value = blend;
       const [fc, fp, gl] = TRANS[k]; U.uFlashCol.value.setRGB(fc[0], fc[1], fc[2]);
       U.uFlash.value = fp*Math.pow(Math.sin(Math.PI*mix), 8); U.uSlice.value = gl*Math.pow(Math.sin(Math.PI*mix), 2); U.uRGB.value = 0;
     } else {
-      if (REDUCED && mix > .5) { const B = renderWorld(nb, prog(nb, ys), t, dt); U.tA.value = B.rt.texture; U.uLinA.value = B.linear ? 1 : 0; }
+      const active = renderWorld(k, prog(k, ys), t, dt, cur === k);
+      const A = cur === k ? active : renderWorld(cur, prog(cur, ys), t, dt);
+      U.tA.value = A.rt.texture; U.uLinA.value = A.linear ? 1 : 0;
       U.uMix.value = 0; U.uFlash.value = 0; U.uSlice.value = (k === 6 ? Math.min(.6, vel*.5) : 0);
-      U.uRGB.value = REDUCED ? 0 : Math.min(.012, vel*.008) + (k === 5 ? 0 : 0) + (k === 6 ? .003 : 0);
+      U.uRGB.value = REDUCED ? 0 : Math.min(.012, vel*.008) + (k === 6 ? .003 : 0);
     }
     renderer.setRenderTarget(null); renderer.render(compScene, ortho);
   }
-  const cur = mix > .5 ? nb : k;
   if (cur !== lastK) { lastK = cur; const c = chapters[cur]; hudDev.textContent = c.dataset.dev; hudCh.textContent = `${String(cur + 1).padStart(2,'0')} / 08 · ${c.dataset.name}`; hudCam.textContent = c.dataset.cam; railBtns.forEach((b, i) => b.classList.toggle('on', i === cur)); }
-  if (frame++ % 4 === 0) { const tp = Math.min(1, ys/Math.max(1, document.documentElement.scrollHeight - H)); hudPct.textContent = String(Math.round(tp*100)).padStart(3, '0') + '%'; hudBar.style.width = (tp*100).toFixed(1) + '%'; }
+  if (frame++ % 4 === 0) {
+    const ratio = Math.min(1, Math.max(0, ys/maxScroll));
+    const progress = Math.round(1000*ratio);
+    const percent = Math.round(100*ratio);
+    if (progress !== lastProgress) { hudBar.style.transform = `scaleX(${progress/1000})`; lastProgress = progress; }
+    if (percent !== lastPercent) { hudPct.textContent = String(percent).padStart(3, '0') + '%'; lastPercent = percent; }
+  }
 }
 // click the eye
 addEventListener('click', e => { if (lastK === 6 && !e.target.closest('a,button')) evolve(); });
