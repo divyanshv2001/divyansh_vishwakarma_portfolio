@@ -224,7 +224,7 @@ footer{font:400 12.5px/1.5 var(--sans);color:rgba(243,234,216,.6);margin-top:22p
   </section>
 
   <!-- 3 · RASA — Calgary HCI -->
-  <section class="ch" id="c3" data-dev="रस" data-name="sense" data-cam="spin into the bloom" style="height:220vh">
+  <section class="ch" id="c3" data-dev="रस" data-name="sense" data-cam="trace the signal" style="height:220vh">
     <div class="pin">
       <span class="kin left" aria-hidden="true">RASA</span>
       <div class="card right">
@@ -555,32 +555,99 @@ const W2 = (() => {
   } };
 })();
 
-/* ════════ WORLD 3 · acid posterize bloom ════════ */
-const POST = fsWorld(`
-vec3 acid(float k){ k = mod(k, 5.);
-  if (k < 1.) return vec3(.02,.016,.04); if (k < 2.) return vec3(1.,.18,.53); if (k < 3.) return vec3(.78,1.,.24); if (k < 4.) return vec3(.95,.92,.85); return vec3(.18,.42,1.); }
-void main(){
-  vec2 uv = (gl_FragCoord.xy - .5*uRes)/uRes.y;
-  uv = rot(uP*1.6 + uTime*.04)*uv; uv *= 1.5 - uP*.85;
-  float L = 0.;
-  for (int i = 0; i < 4; i++) {
-    float fi = float(i);
-    vec2 c = fi < .5 ? vec2(0.) : vec2(sin(fi*2.3 + .4), cos(fi*1.9))*.62;
-    vec2 d = uv - c; float r = length(d), th = atan(d.y, d.x);
-    float pr = (fi < .5 ? .48 : .24 + .05*fi) + (fi < .5 ? .14 : .07)*cos(th*(5. + fi) + fbm(d*3. + uTime*.15)*2.2);
-    float m = smoothstep(pr, pr - .22, r);
-    float sh = fbm(d*5. + fi*7.)*.6 + (1. - r/pr)*.7;
-    L = max(L, m*sh);
+/* ════════ WORLD 3 · Rasa Signal Lab ════════ */
+const rasaGlyph = (() => {
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = 256;
+  const ctx = tile.getContext('2d');
+  const texture = new THREE.CanvasTexture(tile);
+  texture.minFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+  function draw() {
+    const glyph = 'रस';
+    ctx.clearRect(0, 0, tile.width, tile.height);
+    ctx.font = '146px "Tiro Devanagari Sanskrit", serif';
+    ctx.fillStyle = '#fff';
+    const m = ctx.measureText(glyph);
+    ctx.fillText(glyph, (tile.width - m.actualBoundingBoxRight + m.actualBoundingBoxLeft)/2,
+      (tile.height + m.actualBoundingBoxAscent - m.actualBoundingBoxDescent)/2);
+    texture.needsUpdate = true;
   }
-  L += fbm(uv*2.2 + uTime*.06)*.32 + (fbm(uv*9. - uTime*.1) - .5)*.18;
-  vec2 hp = rot(.6)*gl_FragCoord.xy/6.; float dotm = length(fract(hp) - .5);
-  L += (smoothstep(.35, .2, dotm) - .4)*.12;
-  float q = floor(clamp(L, 0., .999)*5.)*.8;
-  float cyc = floor(uTime*1.4) + floor(uP*7.);
-  vec3 col = acid(q + cyc);
-  col *= .8 + .2*sin(gl_FragCoord.x*1.7);
-  gl_FragColor = vec4(col, 1.);
-}`);
+  draw();
+  FONT_REDRAW.push(draw);
+  return texture;
+})();
+
+const RASA = fsWorld(`
+uniform sampler2D uGlyph;
+uniform vec2 uCentre;
+uniform float uUnit, uMotion;
+
+float ink(float distance, float width, float aa) {
+  return 1. - smoothstep(width, width + aa, distance);
+}
+float segment(vec2 p, vec2 a, vec2 b) {
+  vec2 line = b - a;
+  return length(p - a - line*clamp(dot(p - a, line)/dot(line, line), 0., 1.));
+}
+
+void main(){
+  float unit = uRes.y*uUnit;
+  vec2 p = (gl_FragCoord.xy - uRes*uCentre)/unit;
+  const vec3 base = vec3(.019, .018, .034);
+  // Outside the instrument, avoid running the per-pixel drawing code.
+  float frame = (1. - smoothstep(.50, .62, abs(p.x)))*(1. - smoothstep(.28, .43, abs(p.y)));
+  if (frame <= 0.) {
+    gl_FragColor = vec4(base, 1.);
+    return;
+  }
+  float aa = 1./unit;
+  float r = length(p);
+  float angle = atan(p.y, p.x + .00001);
+  const vec3 gold = vec3(.97, .69, .36);
+  const vec3 aqua = vec3(.32, .91, .92);
+
+  // Fine dots and circular graduations suggest an instrument face.
+  vec3 col = mix(base, vec3(.045, .068, .105), 1. - smoothstep(.04, .65, r));
+  vec2 grid = (fract(p/.042 + .5) - .5)*.042;
+  col += vec3(.28, .50, .55)*ink(length(grid), .0007, aa)*.36*(1. - smoothstep(.23, .64, r));
+  float circles = min(abs(r - .236), min(abs(r - .25), abs(r - .073)));
+  float ticks = ink(abs(sin(angle*24.))*r/24., .00045, aa)*ink(abs(r - .243), .005, aa);
+  col += gold*(ink(circles, .00065, aa)*.5 + ticks*.43);
+
+  // Two interleaved rangoli outlines share the central electrode medallion.
+  float petals = min(abs(r - (.172 + .042*cos(angle*8.))), abs(r - (.142 - .028*cos(angle*8.))));
+  float beads = ink(abs(sin(angle*8.))*r/8., .0018, aa)*ink(abs(r - .221), .0021, aa);
+  col += gold*(ink(petals, .001, aa)*.64 + beads*.55);
+  col += gold*(1. - smoothstep(.059, .073, r))*.095;
+  if (max(abs(p.x), abs(p.y)) < .058) {
+    col += gold*texture2D(uGlyph, p/.116 + .5).a*.92;
+  }
+
+  // The mirrored leads finish at the edge of the centre disk.
+  vec2 lead = vec2(-abs(p.x), p.x < 0. ? p.y : -p.y);
+  vec2 start = vec2(-.49, -.085), bend = vec2(-.36, -.085);
+  vec2 elbow = vec2(-.275, 0.), tip = vec2(-.08, 0.);
+  float trace = min(segment(lead, start, bend), min(segment(lead, bend, elbow), segment(lead, elbow, tip)));
+  float pads = min(abs(length(lead - start) - .01), abs(length(lead - tip) - .008));
+  col += gold*(ink(trace, .0011, aa)*.72 + ink(pads, .0011, aa)*.83);
+
+  if (uMotion > .5) {
+    // One packet reaches the electrode, then a single wave spreads outward.
+    float phase = fract(uTime/4.8 + uP*.28);
+    float x = mix(start.x, tip.x, clamp(phase/.42, 0., 1.));
+    float y = mix(bend.y, elbow.y, clamp((x - bend.x)/(elbow.x - bend.x), 0., 1.));
+    float strength = smoothstep(0., .06, phase)*(1. - smoothstep(.40, .49, phase));
+    float packet = length((p - vec2(x, y))*vec2(.68, 1.));
+    col += aqua*strength*(ink(trace, .002, aa)*(1. - smoothstep(.003, .036, packet)) + (1. - smoothstep(0., .029, packet))*.48);
+
+    float wave = clamp((phase - .41)/.55, 0., 1.);
+    float waveDistance = abs(r - mix(.081, .265, wave));
+    float envelope = smoothstep(.40, .48, phase)*(1. - smoothstep(.69, .96, phase));
+    col += aqua*envelope*(ink(waveDistance, .0015, aa)*.76 + (1. - smoothstep(0., .015, waveDistance))*.18);
+  }
+  gl_FragColor = vec4(mix(base, col, frame), 1.);
+}`, { uGlyph: { value: rasaGlyph }, uCentre: { value: new THREE.Vector2(.26, .52) }, uUnit: { value: 1 }, uMotion: { value: REDUCED ? 0 : 1 } });
 
 /* ════════ WORLD 4 · earth from orbit (3D) ════════ */
 const W4 = (() => {
@@ -781,7 +848,7 @@ const WORLDS = [
   { fs: BH, scale: MOBILE ? .5 : .55, prep: (p, t) => bhCam(p, false, t) },
   { fs: SMOKE, scale: MOBILE ? .6 : .7 },
   { w3: W2, scale: 1 },
-  { fs: POST, scale: MOBILE ? .7 : .8 },
+  { fs: RASA, scale: MOBILE ? .7 : .8 },
   { w3: W4, scale: 1 },
   { fs: ARCH, scale: 1 },
   { fs: EYE, scale: 1, prep: (p, t, dt) => {
@@ -801,8 +868,10 @@ WORLDS.forEach(w => {
   });
 });
 // transition styles out of each chapter: [flash colour, flash peak, glitch]
-const TRANS = [[[1,.8,.45], .9, 0], [[1,.3,.2], .35, 1], [[1,.2,.55], .55, .6], [[.8,1,.3], .4, .3], [[1,.85,.55], .7, 0], [[0,0,0], 1, 0], [[1,.2,.25], .4, 1]];
+const TRANS = [[[1,.8,.45], .9, 0], [[1,.3,.2], .35, 1], [[.45,.83,.85], .36, 0], [[.74,.8,.65], .32, 0], [[1,.85,.55], .7, 0], [[0,0,0], 1, 0], [[1,.2,.25], .4, 1]];
 
+const rasaPin = document.querySelector('#c3 .pin');
+const rasaCard = rasaPin.querySelector('.card');
 let W = 1, H = 1;
 function resize() {
   W = innerWidth; H = innerHeight;
@@ -818,6 +887,21 @@ function measure() {
   tops = chapters.map(c => c.offsetTop);
   hts = chapters.map(c => c.offsetHeight);
   maxScroll = Math.max(1, document.documentElement.scrollHeight - H);
+  const style = getComputedStyle(rasaPin);
+  const uniforms = RASA.m.uniforms;
+  if (W <= 760) {
+    const top = 58;
+    const cardTop = rasaPin.clientHeight - parseFloat(style.paddingBottom) - rasaCard.offsetHeight;
+    const bottom = Math.max(top + 36, cardTop - 12);
+    const centreY = Math.max(top + 14, Math.min((top + bottom)/2, H*.225));
+    const span = 2*Math.min(centreY - top, bottom - centreY);
+    uniforms.uCentre.value.set(.5, 1 - centreY/H);
+    uniforms.uUnit.value = Math.min(W, H*.58, span*1.8)/H;
+  } else {
+    const space = W - parseFloat(style.paddingRight) - rasaCard.offsetWidth;
+    uniforms.uCentre.value.set(Math.min(W*.26, space*.53)/W, .52);
+    uniforms.uUnit.value = Math.min(W, H, Math.max(180, space*1.75))/H;
+  }
 }
 const prog = (k, y) => Math.min(1, Math.max(0, (y - tops[k])/Math.max(1, hts[k] - H)));
 function renderWorld(k, p, t, dt, visible = true) {
